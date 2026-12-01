@@ -57,9 +57,11 @@ const TARGETS = [2, 4, 7, 10, 15, 21, 30, 42, 60, 80, 100, 150, 200, 300, 450]
 
 /**
  * Build the route from `origin`: the start is named after the closest place
- * (within 4 km), then for each target distance the best-fitting place not
- * used yet, bigger places preferred when distances are close. Null when too
- * few places are found (the app then shows plain distances).
+ * (within 4 km), or the nearest place within 25 km when there is nothing that
+ * close. That anchor is never reused as a stop, so the start and first stop
+ * always differ. Then for each target distance the best-fitting place not used
+ * yet, bigger places preferred when distances are close. Null when too few
+ * places are found (the app then shows plain distances).
  */
 export function buildRoute(origin: LatLng, nearby: Candidate[], towns: Candidate[] = KENYA_TOWNS): WalkRoute | null {
   const seen = new Set<string>()
@@ -70,10 +72,12 @@ export function buildRoute(origin: LatLng, nearby: Candidate[], towns: Candidate
     .sort((a, b) => a.km - b.km)
 
   const closest = all.find((c) => c.km <= 4)
-  const nearTown = all.find((c) => c.rank >= 2 && c.km <= 25)
-  const area = closest?.name ?? (nearTown ? `near ${nearTown.name}` : 'Your area')
+  // With nothing right at the person, anchor on the nearest named place
+  // within 25 km so the start label and the first stop are never the same.
+  const anchor = closest ?? all.find((c) => c.km <= 25) ?? null
+  const area = closest?.name ?? (anchor ? `near ${anchor.name}` : 'Your area')
 
-  const used = new Set<string>(closest ? [closest.name] : [])
+  const used = new Set<string>(anchor ? [anchor.name] : [])
   const stops: Stop[] = []
   let last = 0
   for (const t of TARGETS) {

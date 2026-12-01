@@ -59,6 +59,13 @@ describe('the route from where someone is', () => {
     expect(buildRoute({ lat: -1.20, lng: 37.10 }, [])!.area).toMatch(/^near /) // countryside between towns
   })
 
+  it('never repeats the place used to name a nearby area', () => {
+    const r = buildRoute({ lat: -1.101, lng: 37.014 }, [])!
+    expect(r.area).toMatch(/^near /)
+    const start = r.area.replace(/^near /, '')
+    expect(r.stops.some((s) => s.name === start)).toBe(false)
+  })
+
   it('nowhere near anything: no route (the app shows plain distances)', () => {
     expect(buildRoute({ lat: 40, lng: -30 }, [])).toBeNull()
   })
