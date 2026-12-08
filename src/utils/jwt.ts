@@ -14,12 +14,14 @@ function requireSecret(name: string): string {
 
 export function signAccessToken(payload: TokenPayload): string {
   return jwt.sign(payload, requireSecret('JWT_ACCESS_SECRET'), {
+    algorithm: 'HS256',
     expiresIn: (process.env.JWT_ACCESS_EXPIRES_IN ?? '15m') as unknown as number,
   })
 }
 
 export function signRefreshToken(payload: TokenPayload): string {
   return jwt.sign(payload, requireSecret('JWT_REFRESH_SECRET'), {
+    algorithm: 'HS256',
     expiresIn: (process.env.JWT_REFRESH_EXPIRES_IN ?? '30d') as unknown as number,
     // A random id makes every token unique, even two issued in the same second
     jwtid: crypto.randomUUID(),
@@ -27,11 +29,15 @@ export function signRefreshToken(payload: TokenPayload): string {
 }
 
 export function verifyAccessToken(token: string): TokenPayload {
-  return jwt.verify(token, requireSecret('JWT_ACCESS_SECRET')) as TokenPayload
+  return jwt.verify(token, requireSecret('JWT_ACCESS_SECRET'), {
+    algorithms: ['HS256'],
+  }) as TokenPayload
 }
 
 export function verifyRefreshToken(token: string): TokenPayload {
-  return jwt.verify(token, requireSecret('JWT_REFRESH_SECRET')) as TokenPayload
+  return jwt.verify(token, requireSecret('JWT_REFRESH_SECRET'), {
+    algorithms: ['HS256'],
+  }) as TokenPayload
 }
 
 /**
