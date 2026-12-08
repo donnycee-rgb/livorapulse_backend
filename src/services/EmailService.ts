@@ -10,8 +10,19 @@
 //   MAIL_RELAY_URL     the web app's /exec URL
 //   MAIL_RELAY_SECRET  shared secret; must match RELAY_SECRET in Script Properties
 
+import { incrementCounter } from '../utils/counters'
+
 const TIMEOUT_MS = 20_000 // Apps Script can take a few seconds to wake up
 const APP_NAME = 'LivoraPulse'
+
+// ─── Daily Google account quota ─────────────────────────────────────────────
+// The relay sends from one Gmail account (100 recipients/day for a consumer
+// account). Stop at 80% so a burst of reset requests cannot use the whole
+// quota and leave real people without their codes. Raise this if the relay
+// account is Google Workspace (typically 1,500/day).
+export const DAILY_EMAIL_CAP = 80
+const DAILY_EMAIL_WINDOW_SEC = 24 * 60 * 60
+const dailyEmailKey = (now = Date.now()) => `email:daily:${Math.floor(now / (DAILY_EMAIL_WINDOW_SEC * 1000))}`
 
 export type EmailKind = 'verify' | 'reset'
 
@@ -116,6 +127,15 @@ export async function sendEmail(kind: EmailKind, params: EmailParams): Promise<v
     if (process.env.NODE_ENV === 'production') throw new EmailError('Email sending is not configured')
     // Development only: show what would have been sent
     console.log(`[DEV EMAIL] ${kind} to ${params.to_email}: ${params.code ?? params.reset_link}`)
+    return
+  }
+
+  // Count only emails that would really be sent, not development previews.
+  // At the cap, answer normally but send nothing: the caller already gives a
+  // generic success message, and a 500 here would be worse for real users.
+  const sentToday = await incrementCounter(dailyEmailKey(), DAILY_EMAIL_WINDOW_SEC)
+  if (sentToday > DAILY_EMAIL_CAP) {
+    console.warn(`[Email] Daily email cap (${DAILY_EMAIL_CAP}) reached; not sending a ${kind} email`)
     return
   }
 

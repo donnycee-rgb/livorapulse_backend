@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { EmailError, buildEmail, emailConfigured, sendEmail } from '../src/services/EmailService'
+import { DAILY_EMAIL_CAP, EmailError, buildEmail, emailConfigured, sendEmail } from '../src/services/EmailService'
+import { __resetCountersForTests } from '../src/utils/counters'
 
 const RELAY_URL = 'https://script.google.com/macros/s/test/exec'
 const configure = () => {
@@ -10,6 +11,7 @@ const relayAnswers = (body: unknown, status = 200) =>
   vi.fn(async () => new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } }))
 
 afterEach(() => {
+  __resetCountersForTests()
   vi.unstubAllEnvs()
   vi.unstubAllGlobals()
   vi.restoreAllMocks()
@@ -108,5 +110,21 @@ describe('sendEmail', () => {
     expect(emailConfigured()).toBe(false)
     vi.stubEnv('MAIL_RELAY_SECRET', 's')
     expect(emailConfigured()).toBe(true)
+  })
+
+  it('stops at the daily cap without erroring', async () => {
+    __resetCountersForTests()
+    configure()
+    const fetchMock = relayAnswers({ ok: true })
+    vi.stubGlobal('fetch', fetchMock)
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const params = { to_email: 'a@example.test', to_name: 'A', code: '123456', expires_minutes: 15 }
+
+    for (let i = 0; i < DAILY_EMAIL_CAP + 2; i++) {
+      await expect(sendEmail('verify', params)).resolves.toBeUndefined()
+    }
+
+    expect(fetchMock).toHaveBeenCalledTimes(DAILY_EMAIL_CAP)
+    expect(warn).toHaveBeenCalled()
   })
 })
