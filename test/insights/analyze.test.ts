@@ -122,7 +122,7 @@ describe('analyzeUser: planted effects', () => {
 })
 
 describe('analyzeUser: noise', () => {
-  it('rarely reports anything for users with no real patterns (false-positive rate ≤ 5%)', () => {
+  it('rarely reports anything for users with no real patterns (false-positive rate ≤ 5%)', async () => {
     // Synthetic users include weekend habits that move drivers and outcomes
     // together without any direct link; those must not be reported either
     const N = 300
@@ -132,6 +132,11 @@ describe('analyzeUser: noise', () => {
       const days = syntheticUser({ seed: s * 7919, cycle })
       const results = analyzeUser(days, { today: TODAY, loggedCycles: cycle ? 3 : 0 })
       if (results.some((r) => passesNew(r))) usersWithAny++
+      // This loop is minutes of synchronous work on a slow machine. Let the
+      // worker answer the runner between batches: a single blocked stretch
+      // longer than vitest's 60s RPC timeout fails the run even though every
+      // test passed.
+      if (s % 10 === 0) await new Promise<void>((resolve) => setImmediate(resolve))
     }
     expect(usersWithAny / N).toBeLessThanOrEqual(0.05)
   }, 300_000)
