@@ -8,6 +8,7 @@ import { computeDailyScore } from '../services/ScoreService'
 import { AppError } from '../utils/response'
 import { computeCyclePhase, computeSmartAverage } from './cycle'
 import { APP_TIMEZONE, dayBounds, dayKey } from '../utils/day'
+import { consumeAiChatQuota } from '../services/RateLimitService'
 
 // ---------------------------------------------------------------------------
 // Local types for reduce/map callbacks
@@ -219,6 +220,10 @@ RESPONSE STYLE:
 // ---------------------------------------------------------------------------
 // Routes
 // ---------------------------------------------------------------------------
+
+/** A slow Anthropic call must not hold a request open indefinitely. */
+const AI_TIMEOUT_MS = 20_000
+
 export async function aiRoutes(app: FastifyInstance): Promise<void> {
   app.addHook('preHandler', authenticate)
 
@@ -226,6 +231,10 @@ export async function aiRoutes(app: FastifyInstance): Promise<void> {
   app.post('/chat', async (request, reply) => {
     const userId = request.user!.id
     const { messages } = validate(aiChatSchema, request.body)
+
+    // Per-user quota first: it is cheap and stops the 13-query context build
+    // and the paid Anthropic call before they start.
+    await consumeAiChatQuota(userId)
 
     // Build context — inject as system message
     const systemContext = await buildUserContext(userId)
@@ -236,20 +245,34 @@ export async function aiRoutes(app: FastifyInstance): Promise<void> {
       throw new AppError('AI_NOT_CONFIGURED', 'AI service not configured', 500)
     }
 
-    const response = await fetch('https://api.anthropic.com/v1/messages', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'x-api-key': anthropicKey,
-        'anthropic-version': '2023-06-01',
-      },
-      body: JSON.stringify({
-        model: 'claude-haiku-4-5-20251001',
-        max_tokens: 600,
-        system: systemContext,
-        messages: messages.slice(-10), // Keep last 10 messages for context window
-      }),
-    })
+    let response: Response
+    try {
+      response = await fetch('https://api.anthropic.com/v1/messages', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-api-key': anthropicKey,
+          'anthropic-version': '2023-06-01',
+        },
+        body: JSON.stringify({
+          model: 'claude-haiku-4-5-20251001',
+          max_tokens: 600,
+          system: systemContext,
+          messages: messages.slice(-10), // Keep last 10 messages for context window
+        }),
+        signal: AbortSignal.timeout(AI_TIMEOUT_MS),
+      })
+    } catch (err) {
+      // Never log the conversation. A timeout and a network failure look the
+      // same to the user: the coach is temporarily unavailable.
+      const name = (err as Error).name
+      if (name === 'TimeoutError' || name === 'AbortError') {
+        console.error('[AI Coach] Anthropic request timed out')
+      } else {
+        console.error('[AI Coach] Anthropic request failed')
+      }
+      throw new AppError('AI_UNAVAILABLE', 'AI service temporarily unavailable', 502)
+    }
 
     if (!response.ok) {
       // Status only — the error body can echo the conversation, which is health data
