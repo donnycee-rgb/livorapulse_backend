@@ -2,7 +2,7 @@ import type { FastifyInstance } from 'fastify'
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
 import { buildApp } from '../../src/App'
 import { prisma } from '../../src/db/prisma'
-import { setPushSender } from '../../src/services/PushService'
+import { cleanupDisallowedPushSubscriptions, sendToUser, setPushSender } from '../../src/services/PushService'
 import { runReminders } from '../../src/services/ReminderService'
 import { signAccessToken } from '../../src/utils/jwt'
 
@@ -16,7 +16,7 @@ const sent: Array<{ endpoint: string; msg: { title: string; url: string } }> = [
 let gone = new Set<string>()
 const auth = (u: U) => ({ authorization: `Bearer ${signAccessToken({ id: u.id, email: u.email })}` })
 const call = (u: U, method: 'GET' | 'POST' | 'PUT', url: string, payload?: object) => app.inject({ method, url: `/api/push${url}`, headers: auth(u), payload })
-const sub = (n: string) => ({ endpoint: `https://push.example.test/${n}`, keys: { p256dh: 'BPx'.padEnd(80, 'x'), auth: 'authsecret12' } })
+const sub = (n: string) => ({ endpoint: `https://fcm.googleapis.com/fake/${n}`, keys: { p256dh: 'BPx'.padEnd(80, 'x'), auth: 'authsecret12' } })
 const nbo = (local: string) => new Date(`${local}+03:00`)
 
 beforeAll(async () => {
@@ -50,6 +50,20 @@ describe('allowing notifications', () => {
 
   it('refuses addresses that are not real', async () => {
     expect((await call(me, 'POST', '/subscribe', { endpoint: 'not a url', keys: { p256dh: 'x', auth: 'y' } })).statusCode).toBe(400)
+  })
+
+  it('refuses addresses outside the browser push services', async () => {
+    for (const endpoint of [
+      'http://fcm.googleapis.com/fcm/send/abc',
+      'https://localhost/x',
+      'https://169.254.169.254/latest/meta-data',
+      'https://fcm.googleapis.com@evil.com/x',
+      'https://fcm.googleapis.com:8443/x',
+    ]) {
+      const res = await call(me, 'POST', '/subscribe', { endpoint, keys: { p256dh: 'BPx'.padEnd(80, 'x'), auth: 'authsecret12' } })
+      expect(res.statusCode, endpoint).toBe(400)
+      expect(res.json().error.code).toBe('VALIDATION_ERROR')
+    }
   })
 })
 
@@ -126,5 +140,24 @@ describe('the same sleep on every device', () => {
     const fresh = await prisma.user.create({ data: { name: 'fresh', email: `fresh-${Date.now()}@example.test` } })
     expect((await call(fresh, 'GET', '/sleep-session')).json().data.startedAt).toBeNull()
     await prisma.user.delete({ where: { id: fresh.id } })
+  })
+})
+
+describe('stored endpoints outside the allowlist', () => {
+  it('are removed by the startup cleanup', async () => {
+    const bad = await prisma.pushSubscription.create({
+      data: { userId: other.id, endpoint: 'https://evil.example.test/hook', p256dh: 'BPx'.padEnd(80, 'x'), auth: 'authsecret12' },
+    })
+    expect(await cleanupDisallowedPushSubscriptions()).toBeGreaterThanOrEqual(1)
+    expect(await prisma.pushSubscription.findUnique({ where: { id: bad.id } })).toBeNull()
+  })
+
+  it('are never sent to, even if a row already exists', async () => {
+    await prisma.pushSubscription.create({
+      data: { userId: other.id, endpoint: 'https://127.0.0.1/private', p256dh: 'BPx'.padEnd(80, 'x'), auth: 'authsecret12' },
+    })
+    expect(await sendToUser(other.id, { title: 'x', body: 'y', url: '/' })).toBe(0)
+    expect(sent).toHaveLength(0)
+    expect(await prisma.pushSubscription.count({ where: { userId: other.id } })).toBe(0)
   })
 })

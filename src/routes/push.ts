@@ -5,6 +5,7 @@ import { validate } from '../middleware/validate'
 import { prisma } from '../db/prisma'
 import { AppError } from '../utils/response'
 import { isTimeZone, toHHMM, toMinutes } from '../utils/reminders'
+import { isAllowedPushEndpoint } from '../utils/pushEndpoint'
 import { pushReady, sendToUser, vapidPublicKey } from '../services/PushService'
 
 // Phone notifications: the app registers each phone that allowed them, and
@@ -14,9 +15,11 @@ import { pushReady, sendToUser, vapidPublicKey } from '../services/PushService'
 const hhmm = z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/, 'Use HH:MM')
 
 const subscribeSchema = z.object({
-  endpoint: z.string().url().max(1000),
+  // Only the browser makers' push services: the server posts to this address
+  endpoint: z.string().url().max(1000).refine(isAllowedPushEndpoint, 'This is not a supported notification address'),
   keys: z.object({ p256dh: z.string().min(10).max(200), auth: z.string().min(8).max(100) }),
 })
+// Unsubscribing only deletes this user's row, so any URL is accepted here.
 const unsubscribeSchema = z.object({ endpoint: z.string().url().max(1000) })
 const settingsSchema = z.object({
   /** "22:30", or null to switch the bedtime reminder off */

@@ -1,5 +1,6 @@
 import webpush from 'web-push'
 import { prisma } from '../db/prisma'
+import { isAllowedPushEndpoint } from '../utils/pushEndpoint'
 
 // ─── Phone notifications (Web Push) ─────────────────────────────────────────
 // Each phone or browser that allowed notifications gave us an address
@@ -47,7 +48,15 @@ export async function sendToUser(userId: string, msg: PushMessage): Promise<numb
   if (!pushReady()) return 0
   const subs = await prisma.pushSubscription.findMany({ where: { userId } })
   let sent = 0
+  let removed = 0
   for (const s of subs) {
+    // Defence in depth: rows saved before the allowlist existed (or inserted
+    // by some other path) must never receive a request from this server.
+    if (!isAllowedPushEndpoint(s.endpoint)) {
+      await prisma.pushSubscription.delete({ where: { id: s.id } }).catch(() => null)
+      removed++
+      continue
+    }
     try {
       await sender({ endpoint: s.endpoint, keys: { p256dh: s.p256dh, auth: s.auth } }, JSON.stringify(msg))
       sent++
@@ -61,5 +70,24 @@ export async function sendToUser(userId: string, msg: PushMessage): Promise<numb
       }
     }
   }
+  if (removed > 0) console.warn(`[Push] Removed ${removed} subscription(s) with an unsupported endpoint`)
   return sent
+}
+
+/**
+ * One-off cleanup for rows saved before the endpoint allowlist. Removes any
+ * subscription this server must no longer call. The log contains only a count,
+ * never the addresses.
+ */
+export async function cleanupDisallowedPushSubscriptions(): Promise<number> {
+  const rows = await prisma.pushSubscription.findMany({ select: { id: true, endpoint: true } })
+  const badIds = rows.filter((row) => !isAllowedPushEndpoint(row.endpoint)).map((row) => row.id)
+  let removed = 0
+  // Chunk the ids so a large table never becomes one enormous IN clause.
+  for (let i = 0; i < badIds.length; i += 1000) {
+    const { count } = await prisma.pushSubscription.deleteMany({ where: { id: { in: badIds.slice(i, i + 1000) } } })
+    removed += count
+  }
+  if (removed > 0) console.warn(`[Push] Removed ${removed} subscription(s) with an unsupported endpoint`)
+  return removed
 }

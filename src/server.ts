@@ -7,6 +7,7 @@ import { dailySummaryWorker } from './jobs/workers/dailySummary'
 import { streakWorker } from './jobs/workers/streak'
 import { insightsWorker } from './jobs/workers/insights'
 import { remindersWorker } from './jobs/workers/reminders'
+import { cleanupDisallowedPushSubscriptions } from './services/PushService'
 
 const PORT = parseInt(process.env.PORT ?? '4000', 10)
 const HOST = process.env.HOST ?? '0.0.0.0'
@@ -36,6 +37,14 @@ async function start(): Promise<void> {
     console.log('✓ Background jobs registered')
   } catch (err) {
     console.warn('⚠ Background jobs registration failed (non-fatal):', err)
+  }
+
+  // ── Drop notification endpoints the server must never call ──────────────
+  try {
+    const removed = await cleanupDisallowedPushSubscriptions()
+    if (removed > 0) console.log(`✓ Removed ${removed} unsupported push subscription(s)`)
+  } catch (err) {
+    console.warn('⚠ Push subscription cleanup failed (non-fatal):', err)
   }
 
   // ── Start workers (log only — they self-initialise on import) ────────────
