@@ -7,6 +7,7 @@ import fastifySession from '@fastify/session'
 import FastifyPassport from '@fastify/passport'
 import { Strategy as GoogleStrategy } from 'passport-google-oauth20'
 import { prisma } from './db/prisma'
+import { closeLimitRedis, limitRedis } from './db/limitRedis'
 
 import { errorHandler } from './middleware/error'
 import { registerIdempotency } from './middleware/idempotency'
@@ -69,14 +70,24 @@ export async function buildApp(): Promise<FastifyInstance> {
     methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
   })
 
+  // The counters live in Redis when it is configured, so a restart or a second
+  // instance does not forget them. Without REDIS_URL (or in tests) the plugin
+  // keeps its in-memory store. skipOnError lets people sign in during a Redis
+  // outage instead of turning the outage into a login outage.
+  const rateLimitRedis = limitRedis()
   await app.register(rateLimit, {
     global: true,
     max: 100,
     timeWindow: '1 minute',
+    skipOnError: true,
+    ...(rateLimitRedis ? { redis: rateLimitRedis } : {}),
     // The plugin throws what this returns, so it must carry a status code:
     // a plain object reached the error handler as an unknown error (a 500).
     errorResponseBuilder: () => new AppError('RATE_LIMITED', 'Too many requests — please slow down.', 429),
   })
+  if (rateLimitRedis) {
+    app.addHook('onClose', async () => { closeLimitRedis() })
+  }
 
   // ── Cookie + Session (required by @fastify/passport) ──────────────────────
   await app.register(fastifyCookie)

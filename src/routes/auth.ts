@@ -14,9 +14,20 @@ import {
 } from '../schemas/auth.schema'
 import * as AuthService from '../services/AuthService'
 import { frontendUrl } from '../utils/frontendUrl'
+import { AppError } from '../utils/response'
+import {
+  assertLoginAllowed,
+  clearLoginFailures,
+  consumeForgotPassword,
+  enforceRegisterIpLimit,
+  recordLoginFailure,
+} from '../services/RateLimitService'
 
-/** Tight rate limit applied to register and login to prevent brute-force. */
-const authRateLimit = { config: { rateLimit: { max: 5, timeWindow: '15 minutes' } } }
+// Per-IP limits. Shared mobile-network IPs (many people behind one NAT) need
+// enough headroom for ordinary mistakes; the per-account limits below do the
+// stricter work. /exchange keeps its tighter existing limit.
+const credentialsRateLimit = { config: { rateLimit: { max: 30, timeWindow: '15 minutes' } } }
+const recoveryRateLimit = { config: { rateLimit: { max: 10, timeWindow: '15 minutes' } } }
 
 export async function authRoutes(app: FastifyInstance): Promise<void> {
   // @fastify/passport types authenticate() as a route handler; it is an async
@@ -29,16 +40,29 @@ export async function authRoutes(app: FastifyInstance): Promise<void> {
   }) as unknown as preValidationHookHandler
 
   // POST /api/auth/register
-  app.post('/register', authRateLimit, async (request, reply) => {
+  app.post('/register', credentialsRateLimit, async (request, reply) => {
     const body = validate(registerSchema, request.body)
+    await enforceRegisterIpLimit(request.ip)
     const result = await AuthService.register(body)
     return reply.status(201).send({ success: true, ...result })
   })
 
   // POST /api/auth/login
-  app.post('/login', authRateLimit, async (request, reply) => {
+  app.post('/login', credentialsRateLimit, async (request, reply) => {
     const body = validate(loginSchema, request.body)
-    const result = await AuthService.login(body)
+    // The same answer whether or not this address has an account: a locked
+    // address never reveals that its password was right.
+    await assertLoginAllowed(body.email)
+    let result: AuthService.AuthResult
+    try {
+      result = await AuthService.login(body)
+    } catch (err) {
+      if (err instanceof AppError && err.code === 'UNAUTHORIZED') {
+        await recordLoginFailure(body.email)
+      }
+      throw err
+    }
+    await clearLoginFailures(body.email)
     return reply.send({ success: true, ...result })
   })
 
@@ -86,16 +110,20 @@ export async function authRoutes(app: FastifyInstance): Promise<void> {
   })
 
   // POST /api/auth/reset-password — new password from an emailed link
-  app.post('/reset-password', authRateLimit, async (request, reply) => {
+  app.post('/reset-password', recoveryRateLimit, async (request, reply) => {
     const { token, password } = validate(resetPasswordSchema, request.body)
     await AuthService.resetPassword(token, password)
     return reply.send({ success: true, data: { reset: true } })
   })
 
   // POST /api/auth/forgot-password — always the same answer, account or not
-  app.post('/forgot-password', authRateLimit, async (request, reply) => {
+  app.post('/forgot-password', recoveryRateLimit, async (request, reply) => {
     const body = validate(forgotPasswordSchema, request.body)
-    await AuthService.forgotPassword(body.email)
+    // Three emails an hour per address. When throttled we skip the send but
+    // still return the generic success message, so existence never leaks.
+    if (await consumeForgotPassword(body.email)) {
+      await AuthService.forgotPassword(body.email)
+    }
     return reply.send({
       success: true,
       message: 'If that email exists, a reset link has been sent',
