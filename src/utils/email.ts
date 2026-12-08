@@ -1,11 +1,10 @@
 import { prisma } from '../db/prisma'
+import { normalizeEmail } from './normalizeEmail'
 
 // ─── Email addresses ────────────────────────────────────────────────────────
-// Emails are stored in lowercase, so "John@Example.com" and "john@example.com"
-// are the same account however they are typed (phones often capitalise the
-// first letter).
-
-export const normalizeEmail = (email: string): string => email.trim().toLowerCase()
+// The normalization itself lives in normalizeEmail.ts, so callers that only
+// need it do not load the database client.
+export { normalizeEmail }
 
 /**
  * The id of the account with this email, ignoring capitals and spaces.
